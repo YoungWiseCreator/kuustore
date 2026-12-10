@@ -52,8 +52,24 @@ function kuuWireLeadForm(formId, division, buildNotes){
       email: isEmail? contact : '', phone: isEmail? '' : contact,
       division: division, notes: buildNotes(val) };
     btn.disabled=true; status.className='form-status'; status.textContent='Sending…';
-    fetch('https://bookings.chasethealgo.com/api/lead',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
-      .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {ok:r.ok && j.ok, j:j}; }); })
+    // The lead spine rate-limits bursts (HTTP 429 "rate-limited") and can be
+    // slow under load; a single automatic retry after a short pause turns
+    // most of those transient rejections into deliveries. Definitive
+    // answers (ok, too-soon, bad-when) are never retried.
+    function sendLead(attempt){
+      return fetch('https://bookings.chasethealgo.com/api/lead',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+        .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {ok:r.ok && j.ok, j:j, status:r.status}; }); })
+        .then(function(res){
+          var transient = !res.ok && !(res.j && (res.j.error==='too-soon' || res.j.error==='bad-when'));
+          if(transient && attempt<2){ return new Promise(function(done){ setTimeout(done, 3000); }).then(function(){ return sendLead(attempt+1); }); }
+          return res;
+        })
+        .catch(function(err){
+          if(attempt<2){ return new Promise(function(done){ setTimeout(done, 3000); }).then(function(){ return sendLead(attempt+1); }); }
+          throw err;
+        });
+    }
+    sendLead(1)
       .then(function(res){
         btn.disabled=false;
         if(res.ok){ form.reset(); status.className='form-status ok';
